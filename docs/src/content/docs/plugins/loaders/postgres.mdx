@@ -112,6 +112,30 @@ export default {
 The connection options to use for connecting to the PostgreSQL database when the SQL statements from the migration files are executed. This can either be a connection URI or an object with connection options.
 For a list of supported connection options, see the [postgres documentation](https://github.com/porsager/postgres#connection).
 
+##### `transaction`
+
+**type:** `boolean`
+
+**default:** `true`
+
+Run each `.js` and `.ts` migration inside a transaction, so a failing migration leaves no partial changes behind in the database.
+Calling `sql.begin()` inside such a migration creates a savepoint instead of a new transaction.
+
+Statements like `CREATE INDEX CONCURRENTLY` can't run inside a transaction, so a single migration can opt out by exporting `transaction = false`:
+
+```js title="migrations/20240122000000_add_users_email_index.js" {1}
+export const transaction = false;
+
+/**
+ * @param {import('@emigrate/postgres').Sql} sql
+ */
+export const up = async (sql) => {
+  await sql`CREATE INDEX CONCURRENTLY users_email_idx ON users (email)`;
+};
+```
+
+`.sql` migration files are already executed atomically, as all statements in a file are sent to PostgreSQL in one go.
+
 ### Environment variables
 
 The following environment variables are supported:
