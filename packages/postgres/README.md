@@ -188,7 +188,29 @@ export default {
 
 The storage plugin accepts the following options:
 
-| Option       | Applies to                 | Description                                                                                        | Default      | Environment variable                                                                                       |
-| ------------ | -------------------------- | -------------------------------------------------------------------------------------------------- | ------------ | ---------------------------------------------------------------------------------------------------------- |
-| `table`      | storage plugin             | The name of the table to use for storing the migrations.                                           | `migrations` | `POSTGRES_TABLE`                                                                                           |
-| `connection` | storage and loader plugins | The connection options to pass to [`postgres()`](https://github.com/porsager/postgres#connection). | `{}`         | `POSTGRES_URL` or `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_USER`, `POSTGRES_PASSWORD` and `POSTGRES_DB` |
+| Option        | Applies to                 | Description                                                                                        | Default      | Environment variable                                                                                       |
+| ------------- | -------------------------- | -------------------------------------------------------------------------------------------------- | ------------ | ---------------------------------------------------------------------------------------------------------- |
+| `table`       | storage plugin             | The name of the table to use for storing the migrations.                                           | `migrations` | `POSTGRES_TABLE`                                                                                           |
+| `connection`  | storage and loader plugins | The connection options to pass to [`postgres()`](https://github.com/porsager/postgres#connection). | `{}`         | `POSTGRES_URL` or `POSTGRES_HOST`, `POSTGRES_PORT`, `POSTGRES_USER`, `POSTGRES_PASSWORD` and `POSTGRES_DB` |
+| `transaction` | loader plugin              | Run each .js and .ts migration inside a transaction, see [Transactions](#transactions).            | `true`       |                                                                                                            |
+
+## Transactions
+
+The loader plugin runs each .js and .ts migration inside a transaction, so if a migration fails none of its changes are left behind in the database. The `sql` instance passed to the migration is bound to that transaction, and calling `sql.begin()` inside a migration creates a savepoint instead of a new transaction.
+
+.sql migration files are already executed atomically, as all statements in a file are sent to PostgreSQL in one go.
+
+Some statements, like `CREATE INDEX CONCURRENTLY`, can't be run inside a transaction. To run such a migration without a transaction, export `transaction = false` from the migration file:
+
+```js
+export const transaction = false;
+
+/**
+ * @param {import('@emigrate/postgres').Sql} sql
+ */
+export const up = async (sql) => {
+  await sql`CREATE INDEX CONCURRENTLY users_email_idx ON users (email)`;
+};
+```
+
+To turn off transactions for all migrations, pass `transaction: false` to `createPostgresLoader`.

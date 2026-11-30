@@ -1,6 +1,6 @@
 import process from 'node:process';
 import fs from 'node:fs/promises';
-import postgres, { type Options, type PostgresType, type Sql } from 'postgres';
+import postgres, { type Options, type PostgresType, type Sql, type TransactionSql } from 'postgres';
 import {
   type MigrationMetadata,
   type EmigrateStorage,
@@ -35,6 +35,13 @@ export type PostgresLoaderOptions = {
    * @see https://github.com/porsager/postgres#connection
    */
   connection: ConnectionOptions | string;
+  /**
+   * Run each JavaScript or TypeScript migration inside a transaction, so a failing migration leaves no partial changes behind.
+   * A single migration can opt out by exporting `transaction = false`, e.g. when it uses `CREATE INDEX CONCURRENTLY`.
+   *
+   * @default true
+   */
+  transaction?: boolean;
 };
 
 const getPool = async (connection: ConnectionOptions | string): Promise<Sql> => {
@@ -260,6 +267,31 @@ export const createPostgresStorage = ({
   };
 };
 
+// Migrations written before they were wrapped may call sql.begin() themselves, which the transaction scoped sql lacks
+const withNestedBegin = (sql: TransactionSql): Sql => {
+  const begin = async (...args: unknown[]) => {
+    const [callback] = args;
+
+    if (args.length !== 1 || typeof callback !== 'function') {
+      throw new Error(
+        'sql.begin() with options is not supported inside a migration that runs in a transaction, export `transaction = false` from the migration to manage the transaction yourself',
+      );
+    }
+
+    return sql.savepoint(callback as (sql: TransactionSql) => unknown);
+  };
+
+  return Object.assign(sql, { begin }) as Sql;
+};
+
+const isTransactionDisabled = (migrationModule: unknown) =>
+  Boolean(
+    migrationModule &&
+      typeof migrationModule === 'object' &&
+      'transaction' in migrationModule &&
+      migrationModule.transaction === false,
+  );
+
 const isLoadable = async (migration: MigrationMetadata) => {
   if (migration.extension === '.sql') {
     return true;
@@ -270,7 +302,7 @@ const isLoadable = async (migration: MigrationMetadata) => {
   return content.includes('@emigrate/postgres');
 };
 
-export const createPostgresLoader = ({ connection }: PostgresLoaderOptions): LoaderPlugin => {
+export const createPostgresLoader = ({ connection, transaction = true }: PostgresLoaderOptions): LoaderPlugin => {
   return {
     loadableExtensions: ['.sql', '.js', '.mjs', '.ts', '.cjs', '.cts'],
     async loadMigration(migration) {
@@ -317,11 +349,15 @@ export const createPostgresLoader = ({ connection }: PostgresLoaderOptions): Loa
       }
 
       if (migrationFunction) {
+        const useTransaction = transaction && !isTransactionDisabled(migrationModule);
+
         return async () => {
           const sql = await getPool(connection);
 
           try {
-            await migrationFunction(sql);
+            await (useTransaction
+              ? sql.begin(async (transactionSql) => migrationFunction(withNestedBegin(transactionSql)))
+              : migrationFunction(sql));
           } finally {
             await sql.end();
           }
